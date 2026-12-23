@@ -25,6 +25,9 @@ h1 small { color: var(--dim); font-weight: 400; font-size: 15px; margin-left: 8p
 #keys i { width: 12px; height: 12px; border-radius: 3px; box-shadow: 0 0 6px #000; }
 #message { position: absolute; top: 14px; left: 20px; font-weight: 600; font-size: 18px; text-shadow: 0 2px 5px #000, 0 0 2px #000; pointer-events: none; }
 #cross { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 2px; background: #fffb; box-shadow: 0 0 3px #000; pointer-events: none; }
+#gpu { position: absolute; top: 12px; right: 12px; width: 270px; padding: 10px 12px; background: #0d0907d9; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; pointer-events: none; font-variant-numeric: tabular-nums; }
+#gpu div { display: flex; justify-content: space-between; } #gpu b { font-size: 15px; } #gpu .all { color: #9db4c9; } #gpu .game { color: var(--accent); }
+#gpu svg { display: block; width: 100%; height: 64px; margin: 6px 0; background: #ffffff0d; border-radius: 5px; } #gpu path { fill: none; stroke: currentColor; stroke-width: 2; vector-effect: non-scaling-stroke; }
 #over { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; background: #0009; cursor: pointer; }
 #over h2 { margin: 0; font-size: 34px; }
 #over p { margin: 0; color: #eadccd; white-space: pre-line; }
@@ -59,6 +62,7 @@ footer img { height: 30px; } footer p { margin: 0; font-size: 13px; flex-basis: 
 <header>
   <h1>Inferno4j <small>ray traced in Java on the GPU</small></h1>
   <button id="alone" aria-pressed="false">Let it play</button>
+  <button id="meter" aria-pressed="false" hidden>GPU use</button>
   <button id="sound" aria-pressed="true">Sound on</button>
   <button id="full">Full screen</button>
   <button id="show" aria-pressed="false">Show the code</button>
@@ -76,6 +80,11 @@ footer img { height: 30px; } footer p { margin: 0; font-size: 13px; flex-basis: 
     <div class="push"><small id="weapon"></small><span id="ammo"></span></div>
   </div>
   <div id="over"><h2 id="title">Starting</h2><p id="text"></p></div>
+  <div id="gpu" hidden>
+    <div><span class="all">Whole GPU <b id="gpu-all"></b></span><span class="game">This game <b id="gpu-game"></b></span></div>
+    <svg viewBox="0 0 119 100" preserveAspectRatio="none" aria-hidden="true"><path class="all" id="gpu-all-line"/><path class="game" id="gpu-game-line"/></svg>
+    <div><span id="gpu-memory"></span><span id="gpu-heat"></span></div>
+  </div>
   <pre id="code" tabindex="0" hidden></pre>
 </div>
 <div id="choose">
@@ -188,6 +197,7 @@ const WEAPONS = {Digit1: 1, Digit2: 2, Digit3: 3, Digit4: 4, Digit5: 5, Digit6: 
 const typing = e => ['INPUT', 'BUTTON', 'A'].includes(e.target.tagName) || !$('code').hidden;
 onkeydown = e => {
   if (e.code === 'Escape') { pause(); return; }
+  if (e.code === 'KeyG' && !typing(e) && !e.repeat && !e.ctrlKey && !e.metaKey && !$('meter').hidden) { meter($('gpu').hidden); return; }
   if (typing(e) || !(e.code in KEYS || e.code in WEAPONS || e.code in arrows)) return;
   e.preventDefault();
   if (!playing && status.ready && !e.repeat) begin(false);
@@ -238,7 +248,7 @@ setInterval(async () => {
     status = now;
     $('network').style.display = now.ready && !now.network ? 'none' : '';
     if (changed) { cover(); $('alone').ariaPressed = String(now.alone); $('alone').textContent = now.alone ? 'Take over' : 'Let it play'; }
-    if (now.ready && !$('levels').childElementCount) await plans();
+    if (now.ready && !$('levels').childElementCount) { await plans(); $('meter').hidden = !await measure(); }
     if (now.ready) for (const name of ['look', 'skill']) document.querySelector(`[name=${name}][value="${now[name]}"]`).checked = true;
     $('server-name').textContent = `Quarkus ${s.version} is running`;
     $('server-facts').textContent = `Java ${s.java}, page after ${sec(s.startMillis)} s, ${s.gpuMillis ? `GPU after ${sec(s.gpuMillis)} s` : 'GPU starting'}, ${s.aotCache ? 'with' : 'without'} Leyden AOT cache.`;
@@ -246,6 +256,23 @@ setInterval(async () => {
     frames = 0;
   } catch { /* the socket tells when the server is gone */ }
 }, 1000);
+// how busy the GPU is, for the last minute
+const uses = [];
+async function measure() {
+  const r = await fetch('/api/gpu').catch(() => null), use = r?.status === 200 ? await r.json() : null;
+  if (!use) return false;
+  uses.push(use); if (uses.length > 120) uses.shift();
+  const percent = n => n < 0 ? '?' : `${n}%`, last = uses.length - 1;
+  const line = key => uses.map((u, i) => u[key] < 0 ? '' : `${i && uses[i - 1][key] >= 0 ? 'L' : 'M'}${119 - last + i} ${98 - u[key] * 0.96}`).join('');
+  $('gpu-all').textContent = percent(use.busy); $('gpu-game').textContent = percent(use.game);
+  $('gpu-all-line').setAttribute('d', line('busy')); $('gpu-game-line').setAttribute('d', line('game'));
+  $('gpu-memory').textContent = use.megabytes < 0 ? '' : `${(use.usedMegabytes / 1024).toFixed(1)} of ${(use.megabytes / 1024).toFixed(1)} GB in use`;
+  $('gpu-heat').textContent = [use.watts < 0 ? '' : `${use.watts} W`, use.degrees < 0 ? '' : `${use.degrees} °C`].filter(t => t).join(', ');
+  return true;
+}
+function meter(on) { $('gpu').hidden = !on; $('meter').ariaPressed = String(on); uses.length = 0; if (on) measure(); }
+$('meter').onclick = e => { e.target.blur(); meter($('gpu').hidden); };
+setInterval(() => { if (!$('gpu').hidden) measure(); }, 500);
 // choosing
 const post = path => fetch(`/api/${path}`, {method: 'POST'}), skill = () => document.querySelector('[name=skill]:checked').value;
 function mark() { for (const b of $('levels').children) b.ariaCurrent = String(b.value === news?.level); }

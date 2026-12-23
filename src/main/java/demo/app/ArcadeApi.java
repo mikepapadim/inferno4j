@@ -55,6 +55,23 @@ public class ArcadeApi {
         return arcade.status();
     }
 
+    private Meter meter;
+    private boolean looked;
+
+    /** How busy the GPU is; no content where nothing tells it. */
+    @GET
+    @Path("/gpu")
+    public Meter.Use gpu() {
+        var status = arcade.status();
+        synchronized (this) {
+            if (!looked && status.ready()) {
+                meter = Meter.open(status.device());
+                looked = true;
+            }
+        }
+        return meter == null ? null : meter.read();
+    }
+
     /** @param skill 0 easy, 1 medium, 2 hard */
     @POST
     @Path("/level/{name}/{skill}")

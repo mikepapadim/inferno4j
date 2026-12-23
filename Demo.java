@@ -25,6 +25,7 @@
 //SOURCES src/main/java/demo/app/Kinds.java
 //SOURCES src/main/java/demo/app/Level.java
 //SOURCES src/main/java/demo/app/Machines.java
+//SOURCES src/main/java/demo/app/Meter.java
 //SOURCES src/main/java/demo/app/Main.java
 //SOURCES src/main/java/demo/app/Pilot.java
 //SOURCES src/main/java/demo/app/Scene.java

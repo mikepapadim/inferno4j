@@ -74,10 +74,14 @@ kernels that are plain Java. The page says which one runs.
 | click, or <kbd>Ctrl</kbd> | fire |
 | <kbd>Space</kbd> or <kbd>E</kbd> | open doors, press switches |
 | <kbd>1</kbd> to <kbd>6</kbd> | weapons |
+| <kbd>G</kbd> | GPU use |
 | <kbd>Esc</kbd> | pause |
 
 Below the picture you choose a level by its plan, how hard it is, and the light: cleaned by the network or by a
 filter, not cleaned, or flat, one brightness for each room. **Let it play** gives the controls to the computer, which is not very good at it. **Show the code** shows the kernels.
+
+**GPU use** shows how busy the GPU is, for all programs and for this game alone, with memory, power and heat. Java asks NVIDIA's NVML for it, the
+library behind `nvidia-smi`, through the [Foreign Function API](https://openjdk.org/jeps/454), in [`Meter`](src/main/java/demo/app/Meter.java). There is no such button on a Mac.
 
 ## How it works
 
