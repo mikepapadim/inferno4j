@@ -12,7 +12,9 @@ import uk.ac.manchester.tornado.api.WorkerGrid;
 import uk.ac.manchester.tornado.api.WorkerGrid1D;
 import uk.ac.manchester.tornado.api.WorkerGrid2D;
 import uk.ac.manchester.tornado.api.enums.DataTransferMode;
+import uk.ac.manchester.tornado.api.enums.TornadoVMBackendType;
 import uk.ac.manchester.tornado.api.exceptions.TornadoExecutionPlanException;
+import uk.ac.manchester.tornado.api.runtime.TornadoRuntimeProvider;
 import uk.ac.manchester.tornado.api.tile.TileContext;
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
 import uk.ac.manchester.tornado.api.types.arrays.IntArray;
@@ -27,7 +29,7 @@ final class Eye implements AutoCloseable {
 
     /** How the Fourier transforms of {@link Glare} run. */
     enum Fourier {
-        TILES("cuFFTDx in CUDA Tile kernels"), LIBRARY("cuFFT"), NONE("no glare");
+        TILES("cuFFTDx in CUDA Tile kernels"), LIBRARY("cuFFT"), KERNELS("Fourier transforms in Java kernels"), NONE("no glare");
 
         final String label;
 
@@ -57,9 +59,24 @@ final class Eye implements AutoCloseable {
     private final FloatArray light = new FloatArray(4 * DOTS);
     boolean keep; // whether the levels and the light come back from the GPU
 
+    /** Chooses the first driver that has a GPU here. TornadoVM by itself takes the first driver, with or without a GPU. */
+    static TornadoVMBackendType backend() {
+        var runtime = TornadoRuntimeProvider.getTornadoRuntime();
+        for (int i = 0; i < runtime.getNumBackends(); i++) {
+            if (runtime.getBackend(i).getNumDevices() > 0) {
+                var type = runtime.getBackendType(i);
+                if (i > 0) {
+                    runtime.setDefaultBackend(i);
+                }
+                return type;
+            }
+        }
+        throw new IllegalStateException("there is no GPU that TornadoVM can use: it needs an NVIDIA GPU with its driver, or a Mac with Apple silicon");
+    }
+
     /** The best that works on this computer. */
     static Eye open(Scene scene, Game game) {
-        var ways = tools() ? List.of(Fourier.TILES, Fourier.LIBRARY, Fourier.NONE) : List.of(Fourier.LIBRARY, Fourier.NONE);
+        var ways = ways();
         for (var way : ways) {
             Eye eye = null;
             try {
@@ -80,6 +97,14 @@ final class Eye implements AutoCloseable {
         throw new IllegalStateException();
     }
 
+    /** What may work on this computer, the best first. */
+    static List<Fourier> ways() {
+        if (backend() != TornadoVMBackendType.CUDA) {
+            return List.of(Fourier.KERNELS, Fourier.NONE);
+        }
+        return tools() ? List.of(Fourier.TILES, Fourier.LIBRARY, Fourier.KERNELS, Fourier.NONE) : List.of(Fourier.LIBRARY, Fourier.KERNELS, Fourier.NONE);
+    }
+
     /** Tile kernels need nvcc of CUDA 13.5 and MathDx, from scripts/install-mathdx.sh; that of jHive will do. */
     static boolean tools() {
         for (String folder : new String[] {".inferno4j", ".jhive"}) {
@@ -98,6 +123,7 @@ final class Eye implements AutoCloseable {
     }
 
     Eye(World world, Fourier fourier) {
+        backend();
         this.fourier = fourier;
         var past = new FloatArray(4 * DOTS);
         var depth = new FloatArray(DOTS);
@@ -174,6 +200,13 @@ final class Eye implements AutoCloseable {
                         .task("multiply" + number, Glare::multiply, context, spectrum, bells)
                         .libraryTask("inverse" + number, CuFft::cufftInverse2dC2C, spectrum, mesh, Glare.ROWS, Glare.COLUMNS);
                 grids.addWorkerGrid(name + ".multiply" + number, new WorkerGrid1D(Glare.SIZE));
+            } else if (fourier == Fourier.KERNELS) {
+                graph.task("rowsForward" + number, Glare::rows, context, mesh, spectrum, -1f)
+                        .task("columns" + number, Glare::columns, context, spectrum, bells)
+                        .task("rowsInverse" + number, Glare::rows, context, spectrum, mesh, 1f);
+                grids.addWorkerGrid(name + ".rowsForward" + number, lines(Glare.COLUMNS));
+                grids.addWorkerGrid(name + ".columns" + number, lines(Glare.ROWS));
+                grids.addWorkerGrid(name + ".rowsInverse" + number, lines(Glare.COLUMNS));
             }
         }
         graph.task("print", Develop::print, context, view, a, redGreen, blue, picture, WIDTH, HEIGHT)
@@ -189,6 +222,13 @@ final class Eye implements AutoCloseable {
     private static WorkerGrid blocks(int count) {
         var grid = new WorkerGrid1D(count);
         grid.setLocalWork(1, 1, 1);
+        return grid;
+    }
+
+    /** One group for each row or column of the mesh, and in it one thread for every two dots. */
+    static WorkerGrid lines(int length) {
+        var grid = new WorkerGrid1D(Glare.SIZE / 2);
+        grid.setLocalWork(length / 2, 1, 1);
         return grid;
     }
 

@@ -111,6 +111,7 @@ public class Arcade {
 
     private void run() throws Exception {
         TornadoRuntimeProvider.setProperty(RuntimeFlags.DEVICE_MEMORY, MEMORY); // before the first plan
+        Eye.backend(); // before jitNN looks for a GPU
         var path = file.filter(f -> !f.isBlank()).map(Path::of).orElse(null);
         wad = new Wad(path != null ? path : Data.freedoom(percent -> doing("Fetching Freedoom, once: " + percent + "%")));
         var levels = wad.names("E").stream().filter(n -> n.matches("E[1-4]M[1-9]")).distinct().sorted().toList();

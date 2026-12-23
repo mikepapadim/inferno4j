@@ -7,12 +7,18 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.util.List;
 import java.util.Random;
+import java.util.stream.IntStream;
 
 import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import uk.ac.manchester.tornado.api.GridScheduler;
+import uk.ac.manchester.tornado.api.KernelContext;
+import uk.ac.manchester.tornado.api.TaskGraph;
+import uk.ac.manchester.tornado.api.TornadoExecutionPlan;
+import uk.ac.manchester.tornado.api.enums.DataTransferMode;
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
 
 /** The kernels on the GPU. */
@@ -112,11 +118,85 @@ class EyeTest {
     }
 
     @Test
+    void javaKernelsAndCuFFTGiveTheSamePicture() throws Exception {
+        Assumptions.assumeTrue(Eye.ways().contains(Eye.Fourier.LIBRARY), "needs an NVIDIA GPU");
+        var kernels = draw(Eye.Fourier.KERNELS, Develop.CLEAN, 8, null);
+        var library = draw(Eye.Fourier.LIBRARY, Develop.CLEAN, 8, null);
+        assertTrue(difference(kernels, library) < 0.05, "difference " + difference(kernels, library));
+    }
+
+    /** The transforms in Java kernels, against the sum that they stand for: every dot spreads its light over the mesh in three bells. */
+    @Test
+    void javaKernelsSpreadLightLikeTheBells() throws Exception {
+        Eye.backend();
+        int[][] lamps = {{40, 30, 5}, {300, 100, 2}, {511, 255, 3}, {0, 128, 1}}; // column, row, light; at the edge, light comes round
+        var mesh = new FloatArray(2 * Glare.SIZE);
+        var spectrum = new FloatArray(2 * Glare.SIZE);
+        var bells = FloatArray.fromArray(Glare.bells());
+        mesh.init(0);
+        for (int[] lamp : lamps) {
+            int at = 2 * (lamp[1] * Glare.COLUMNS + lamp[0]);
+            mesh.set(at, lamp[2]);
+            mesh.set(at + 1, -lamp[2] / 2f);
+        }
+        var context = new KernelContext();
+        var graph = new TaskGraph("glare")
+                .transferToDevice(DataTransferMode.EVERY_EXECUTION, mesh, spectrum, bells)
+                .task("forward", Glare::rows, context, mesh, spectrum, -1f)
+                .task("columns", Glare::columns, context, spectrum, bells)
+                .task("inverse", Glare::rows, context, spectrum, mesh, 1f)
+                .transferToHost(DataTransferMode.EVERY_EXECUTION, mesh);
+        var grids = new GridScheduler();
+        grids.addWorkerGrid("glare.forward", Eye.lines(Glare.COLUMNS));
+        grids.addWorkerGrid("glare.columns", Eye.lines(Glare.ROWS));
+        grids.addWorkerGrid("glare.inverse", Eye.lines(Glare.COLUMNS));
+        try (var plan = new TornadoExecutionPlan(graph.snapshot()).withGridScheduler(grids)) {
+            plan.execute();
+        }
+        var spread = spread(Glare.bells());
+        for (int y = 0; y < Glare.ROWS; y += 5) {
+            for (int x = 0; x < Glare.COLUMNS; x += 3) {
+                double light = 0;
+                for (int[] lamp : lamps) {
+                    light += lamp[2] * spread[(y - lamp[1] & Glare.ROWS - 1) * Glare.COLUMNS + (x - lamp[0] & Glare.COLUMNS - 1)];
+                }
+                int at = 2 * (y * Glare.COLUMNS + x);
+                assertEquals(light, mesh.get(at), 1e-6, x + " " + y);
+                assertEquals(-light / 2, mesh.get(at + 1), 1e-6, x + " " + y);
+            }
+        }
+    }
+
+    /** How one dot spreads: the plain sum of the inverse transform, in double precision. The bells are real and even, so cosines are enough. */
+    private static double[] spread(float[] bells) {
+        var rows = new double[Glare.SIZE];
+        var all = new double[Glare.SIZE];
+        for (int y = 0; y < Glare.ROWS; y++) {
+            for (int x = 0; x < Glare.COLUMNS; x++) {
+                for (int k = 0; k < Glare.COLUMNS; k++) {
+                    rows[y * Glare.COLUMNS + x] += bells[2 * (y * Glare.COLUMNS + k)] * COSINES[k * x * (512 / Glare.COLUMNS) & 511];
+                }
+            }
+        }
+        for (int y = 0; y < Glare.ROWS; y++) {
+            for (int k = 0; k < Glare.ROWS; k++) {
+                for (int x = 0; x < Glare.COLUMNS; x++) {
+                    all[y * Glare.COLUMNS + x] += rows[k * Glare.COLUMNS + x] * COSINES[k * y * (512 / Glare.ROWS) & 511];
+                }
+            }
+        }
+        return all;
+    }
+
+    private static final double[] COSINES = IntStream.range(0, 512).mapToDouble(i -> Math.cos(2 * Math.PI * i / 512)).toArray();
+
+    @Test
     void cleaningRemovesTheGrain() throws Exception {
-        var truth = draw(Eye.Fourier.LIBRARY, Develop.CLEAN, 60, null);
-        double clean = difference(truth, draw(Eye.Fourier.LIBRARY, Develop.CLEAN, 6, null));
-        double grainy = difference(truth, draw(Eye.Fourier.LIBRARY, Develop.GRAINY, 6, "grainy"));
-        draw(Eye.Fourier.LIBRARY, Develop.CLASSIC, 2, "classic");
+        var best = Eye.ways().getFirst();
+        var truth = draw(best, Develop.CLEAN, 60, "clean");
+        double clean = difference(truth, draw(best, Develop.CLEAN, 6, null));
+        double grainy = difference(truth, draw(best, Develop.GRAINY, 6, "grainy"));
+        draw(best, Develop.CLASSIC, 2, "classic");
         assertTrue(clean < grainy / 3, clean + " against " + grainy);
     }
 

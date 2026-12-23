@@ -152,7 +152,8 @@ public class ArcadeApi {
     @GET
     @Path("/code")
     public String code() {
-        return part("Cleaner", "network") + "\n\n\n// The glow, with cuFFTDx\n\n" + part("Glare", "tiles") + "\n\n\n// How each dot is found again in the frame before\n\n" + part("Develop", "steady") + "\n\n\n// All that runs for one frame\n\n" + part("Eye", "plan");
+        boolean java = arcade.status().glare().equals(Eye.Fourier.KERNELS.label);
+        return part("Cleaner", "network") + "\n\n\n// The glow, with " + (java ? Eye.Fourier.KERNELS : Eye.Fourier.TILES).label + "\n\n" + part("Glare", java ? "kernels" : "tiles") + "\n\n\n// How each dot is found again in the frame before\n\n" + part("Develop", "steady") + "\n\n\n// All that runs for one frame\n\n" + part("Eye", "plan");
     }
 
     private static String part(String file, String tag) {

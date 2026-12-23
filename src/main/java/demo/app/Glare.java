@@ -91,6 +91,98 @@ final class Glare {
     }
     // end::tiles[]
 
+    // tag::kernels[]
+    // The same for any GPU, without a library. A group works on one row or column, in memory that its threads share.
+
+    /** Transforms every row; {@code sign} is -1 for forward and 1 for inverse. */
+    static void rows(KernelContext context, FloatArray from, FloatArray to, float sign) {
+        int id = context.globalIdx;
+        float[] line = context.allocateFloatLocalArray(4 * COLUMNS); // two copies of the row: each pass reads one and writes the other
+        int i = context.localIdx;
+        int half = COLUMNS / 2;
+        int start = 2 * COLUMNS * context.groupIdx;
+        if (id < SIZE / 2) {
+            line[2 * i] = from.get(start + 2 * i);
+            line[2 * i + 1] = from.get(start + 2 * i + 1);
+            line[2 * (i + half)] = from.get(start + 2 * (i + half));
+            line[2 * (i + half) + 1] = from.get(start + 2 * (i + half) + 1);
+        }
+        context.localBarrier();
+        int at = 0;
+        for (int done = 1; done < COLUMNS; done *= 2) {
+            pass(line, at, i, done, COLUMNS, sign);
+            at = 2 * COLUMNS - at;
+            context.localBarrier();
+        }
+        if (id < SIZE / 2) {
+            to.set(start + 2 * i, line[at + 2 * i]);
+            to.set(start + 2 * i + 1, line[at + 2 * i + 1]);
+            to.set(start + 2 * (i + half), line[at + 2 * (i + half)]);
+            to.set(start + 2 * (i + half) + 1, line[at + 2 * (i + half) + 1]);
+        }
+    }
+
+    /** Transforms every column, multiplies it with the bells, and transforms it back. */
+    static void columns(KernelContext context, FloatArray spectrum, FloatArray bells) {
+        int id = context.globalIdx;
+        float[] line = context.allocateFloatLocalArray(4 * ROWS);
+        int i = context.localIdx;
+        int half = ROWS / 2;
+        int upper = 2 * (i * COLUMNS + context.groupIdx);
+        int lower = upper + 2 * half * COLUMNS;
+        if (id < SIZE / 2) {
+            line[2 * i] = spectrum.get(upper);
+            line[2 * i + 1] = spectrum.get(upper + 1);
+            line[2 * (i + half)] = spectrum.get(lower);
+            line[2 * (i + half) + 1] = spectrum.get(lower + 1);
+        }
+        context.localBarrier();
+        int at = 0;
+        for (int done = 1; done < ROWS; done *= 2) {
+            pass(line, at, i, done, ROWS, -1);
+            at = 2 * ROWS - at;
+            context.localBarrier();
+        }
+        if (id < SIZE / 2) {
+            float one = bells.get(upper);
+            float other = bells.get(lower);
+            line[at + 2 * i] *= one;
+            line[at + 2 * i + 1] *= one;
+            line[at + 2 * (i + half)] *= other;
+            line[at + 2 * (i + half) + 1] *= other;
+        }
+        context.localBarrier();
+        for (int done = 1; done < ROWS; done *= 2) {
+            pass(line, at, i, done, ROWS, 1);
+            at = 2 * ROWS - at;
+            context.localBarrier();
+        }
+        if (id < SIZE / 2) {
+            spectrum.set(upper, line[at + 2 * i]);
+            spectrum.set(upper + 1, line[at + 2 * i + 1]);
+            spectrum.set(lower, line[at + 2 * (i + half)]);
+            spectrum.set(lower + 1, line[at + 2 * (i + half) + 1]);
+        }
+    }
+
+    /** One thread's part of one pass (Stockham, radix 2): joins transforms of {@code done} dots into transforms of twice as many. */
+    private static void pass(float[] line, int at, int i, int done, int length, float sign) {
+        int k = i & done - 1;
+        float angle = sign * 3.14159265f * k / done;
+        float cos = TornadoMath.cos(angle);
+        float sin = TornadoMath.sin(angle);
+        int a = at + 2 * i;
+        int b = a + length;
+        float re = line[b] * cos - line[b + 1] * sin;
+        float im = line[b] * sin + line[b + 1] * cos;
+        int to = 2 * length - at + 2 * (2 * (i - k) + k);
+        line[to] = line[a] + re;
+        line[to + 1] = line[a + 1] + im;
+        line[to + 2 * done] = line[a] - re;
+        line[to + 2 * done + 1] = line[a + 1] - im;
+    }
+    // end::kernels[]
+
     /** The product between two calls of the cuFFT library, where there is no cuFFTDx. */
     static void multiply(KernelContext context, FloatArray spectrum, FloatArray bells) {
         int i = 2 * context.globalIdx;
