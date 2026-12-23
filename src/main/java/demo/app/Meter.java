@@ -20,6 +20,7 @@ final class Meter {
     }
 
     private static final int NAME = 96; // bytes
+    private static final int MEMORY = 40; // bytes
     private static final int SAMPLES = 512;
     private static final int SAMPLE = 32; // bytes: process, (gap), time, then four shares, the first for kernels
 
@@ -32,7 +33,7 @@ final class Meter {
 
     private Meter(SymbolLookup library, String name) throws Throwable {
         utilization = function(library, "nvmlDeviceGetUtilizationRates", ADDRESS, ADDRESS);
-        memory = function(library, "nvmlDeviceGetMemoryInfo", ADDRESS, ADDRESS);
+        memory = function(library, "nvmlDeviceGetMemoryInfo_v2", ADDRESS, ADDRESS);
         power = function(library, "nvmlDeviceGetPowerUsage", ADDRESS, ADDRESS);
         temperature = function(library, "nvmlDeviceGetTemperature", ADDRESS, JAVA_INT, ADDRESS);
         processes = function(library, "nvmlDeviceGetProcessUtilization", ADDRESS, ADDRESS, ADDRESS, JAVA_LONG);
@@ -82,11 +83,12 @@ final class Meter {
 
     synchronized Use read() {
         try (var arena = Arena.ofConfined()) {
-            var out = arena.allocate(24, 8);
+            var out = arena.allocate(MEMORY, 8);
             int busy = (int) utilization.invokeExact(device, out) == 0 ? out.get(JAVA_INT, 0) : -1;
-            boolean known = (int) memory.invokeExact(device, out) == 0; // total, free, used
-            long all = known ? out.get(JAVA_LONG, 0) >> 20 : -1;
-            long used = known ? out.get(JAVA_LONG, 16) >> 20 : -1;
+            out.set(JAVA_INT, 0, MEMORY | 2 << 24); // the version of the structure
+            boolean known = (int) memory.invokeExact(device, out) == 0; // version, total, reserved, free, used
+            long all = known ? out.get(JAVA_LONG, 8) >> 20 : -1;
+            long used = known ? out.get(JAVA_LONG, 32) >> 20 : -1;
             int watts = (int) power.invokeExact(device, out) == 0 ? Math.round(out.get(JAVA_INT, 0) / 1000f) : -1;
             int degrees = (int) temperature.invokeExact(device, 0, out) == 0 ? out.get(JAVA_INT, 0) : -1;
             return new Use(busy, game(arena), used, all, watts, degrees);
@@ -95,11 +97,11 @@ final class Meter {
         }
     }
 
-    /** The share of this process in the last second. */
+    /** The share of this process in the last three seconds; the driver does not have a sample for every one. */
     private int game(Arena arena) throws Throwable {
         var samples = arena.allocate((long) SAMPLES * SAMPLE, 8);
         var count = arena.allocateFrom(JAVA_INT, SAMPLES);
-        long since = (System.currentTimeMillis() - 1000) * 1000; // in microseconds
+        long since = (System.currentTimeMillis() - 3000) * 1000; // in microseconds
         if ((int) processes.invokeExact(device, samples, count, since) != 0) {
             return -1;
         }
